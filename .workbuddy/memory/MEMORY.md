@@ -23,16 +23,18 @@ VM 真实落点=`C:\WinVMBridge\packages\<pkg>\dist\`（**不是** `repo`/`deliv
 - 门禁假绿四类：查子串/查次数/查注释/**同一行多分支复用** → 断言收进目标函数体按相对偏移比。**反向假红**：grep 常量值别查错文件（engine 只引用常量名）。
 - **symlink 陷阱**：`~/.workbuddy/skills/<name>` 软链时 `cp -r` 只备份链接 → 先 `readlink` 再删链重建。
 - **凭据**：`~/.workbuddy/credentials.env` 权限 `660` **绝不 chmod 600**；键名不带连字符、**不加 `export`**（`gitee_publish.py:37` 断链）。
-- **★ 4 端点全走 SSH（2026-11-30 收口完成，零 token）**：`~/.workbuddy/git-ssh.sh` 按 **host×owner** 分流，四条 remote 互不干扰：
+- **★ 4 端点全走 SSH（2026-11-30 收口，零 token）**：`~/.workbuddy/git-ssh.sh` 按 **host×owner** 分流，命名规范 `id_ed25519_<平台>_<组织>`：
 
-  | remote | 地址 | 密钥 |
-  |---|---|---|
-  | `origin` | GitHub athronix | `id_ed25519_github`（`Hi athronix!`） |
-  | `gh-sanway` | GitHub sanway | `id_ed25519_github_sanway`（`Hi sanway-tech!`，2026-11-30 新建） |
-  | `gitee` | Gitee athronix | `id_ed25519`（`Hi athronix(@athronix)`） |
-  | `gitee-sanway` | Gitee sanway | `id_ed25519_gitee`（`Hi sanway-tech(@sanway-tech)`） |
+  | remote | 地址 | 密钥 | SSH 身份 |
+  |---|---|---|---|
+  | `origin` | GitHub athronix | `id_ed25519_github_athronix` | `Hi athronix!` |
+  | `gh-sanway` | GitHub sanway | `id_ed25519_github_sanway` | `Hi sanway-tech!` |
+  | `gitee` | Gitee athronix | `id_ed25519_gitee_athronix` | `Hi athronix(@athronix)` |
+  | `gitee-sanway` | Gitee sanway | `id_ed25519_gitee_sanway` | `Hi sanway-tech(@sanway-tech)` |
+  | — | VM 登录/隧道 | `id_ed25519_winvm` | `VM_LOGIN_OK` |
 
-  **分流分支顺序致命**：`*github.com*sanway-tech*` 和 `*gitee.com*sanway-tech*` **都必须排在各自的 `*host*` 通配之前**（case 首个匹配即停）。漏了 gitee 那条 ⇒ `git push gitee` 用 sanway 的钥推 athronix 仓 ⇒ `Auth error: Access denied` rc=128（2026-11-30 实测复现并修掉）。仓库已设 `core.sshCommand` 指向该脚本，故**裸推即可，不需要任何 `-c` 参数**。
+  **★ `id_ed25519` 必须保留**（现为 `gitee_athronix` 的副本别名）：它是 `delivery/connect-channel.mjs:87` 探测链 `id_ed25519→id_ecdsa→id_rsa` 的首选键 + ssh 默认键位置，删了会让部署链**静默降级**（不报错只是探测不到）。`delivery/` 有 67 个文件引这个名字，属设计如此，靠别名兜住。
+  **分流分支顺序致命**：`*github.com*sanway-tech*` 与 `*gitee.com*sanway-tech*` **都必须排在各自 `*host*` 通配之前**（case 首个匹配即停）。漏了 gitee 那条 ⇒ `git push gitee` 用 sanway 钥推 athronix 仓 ⇒ `Auth error: Access denied` rc=128（2026-11-30 实测复现并修掉）。仓库已设 `core.sshCommand`，**裸推即可，不需要 `-c` 参数**。
 - **凭据兜底路径的坑**（SSH 全挂时才用）：git 2.55 `credential-store` 只认 **URL 格式**（手写 key=value 会 `get` 返回空 → push 报 `could not read Username`）⇒ 必须 `printf … | git credential approve`；推 sanway 见 `denied to athronix` **不是权限问题**，是 `insteadOf` 把 HTTPS 改写成 SSH ⇒ 必须 `GIT_CONFIG_GLOBAL=<干净配置>`。
 
 ## 门禁基线
