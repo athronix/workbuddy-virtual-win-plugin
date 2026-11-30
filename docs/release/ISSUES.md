@@ -97,6 +97,34 @@
 
 > **演进轨迹**：V1.4.38 `{"result":2,"success":true}`（**裸奔**）→ V1.4.39 `POLICY_DENIED / registry:unknown-capability`（**100% 硬拒**）→ V1.4.40 **按风险分级**（L2 审批 / 低风险放行 / 未知拒绝）。中间态「有闸门符号、有审计、看着像生效」，比裸奔更难察觉。
 
+### ⚠ V1.4.40 之后的分级语义变更（owner 2026-11-27 裁定，**尚未发版**）
+
+上表第三行「不存在的工具 → `UNKNOWN_UPSTREAM_TOOL` 硬拒」**已被推翻**，改为走审批通道。新语义：
+
+| 档位 | 处置 |
+|---|---|
+| `L0` / `L1` | 直接通过 |
+| `L2` | 审批；**可**依配置免审批（`capabilityApprovalAllowlist`） |
+| `L3` | **必定审批**，免审批名单不豁免 |
+| **未分级 / 未知 / 非法值** | **必定审批**（与 L3 同档），免审批名单不豁免 |
+
+三处落点与理由（详细论证在源码文件头）：
+
+1. **`contracts/src/risk.ts`** —— `riskOrder()` 对非规范值得返回 L3 序号。
+   修的是一个**实测 fail-open**：旧实现 `RISK_ORDER[非规范值]` 为 `undefined`，
+   而 `undefined >= 0` 为 `false` ⇒ `risk=''`/`'unknown'`/`'l2'` **全部直接放行**
+   （实测 `riskAtLeast('','L2') === false`）。即「忘了填 risk」比「填了 L3」更自由。
+2. **`core/src/policy/engine.ts`** —— 新增 **6b-2 档**（位置：6b 之后、6c 之前）。
+   作用不是兜底（契约层已兜住），而是让审计能**区分**「真的标了 L3」与「压根没标对」：
+   `approval-required` vs `approval-required:unclassified-risk`。
+3. **`vm-service/src/upstream-gate.ts`** —— 未登记工具 `code` 由 `UNKNOWN_UPSTREAM_TOOL`
+   改为 `DELEGATION_REQUIRED`，合成条目 risk `L2`→`L3`，信封加 `unregistered:true`。
+   **仍然不执行**（`kind:'deny'` 不变），变的只是可行动指引。
+
+回归锚点：`tests/unit/step36-risk-grading.test.js`（19 条）。五组突变全部被抓：
+M1 契约层回退(FAIL=2) / M2 删 6b-2(FAIL=2) / M3 未登记改回硬拒(FAIL=6) /
+M4 合成 risk 回 L2(FAIL=3) / M5 去掉 synthetic(FAIL=1)，恢复后复测 FAIL=0。
+
 ## V1.4.0
 
 ### 迭代 1（2026-10-18）——首发打包 + 清空重装 + 真机验证

@@ -10,9 +10,14 @@
  *   6. 审批判定（V-NEXT 3.3 扩为四档，见下）：
  *      6a. dry-run + 能力声明 supportsDryRun → 放行（原 D11/U-P0-3 语义，未变）
  *      6b. 命中**能力级强制审批名单**      → APPROVAL_REQUIRED（与 risk 无关，能把 L0/L1 拉进审批）
- *      6c. 命中**能力级免审批名单**        → 放行（仅 L2；**L3 不豁免**）
+ *      6b-2. risk **未分级/未知/非法**     → APPROVAL_REQUIRED（owner 2026-11-27，与 L3 同档）
+ *      6c. 命中**能力级免审批名单**        → 放行（仅 L2；**L3 与未分级不豁免**）
  *      6d. 风险 ≥ L2 且未审批              → APPROVAL_REQUIRED
- *   7. 通过
+ *   7. 通过（仅 L0/L1）
+ *
+ * ⚠ 6b-2 是本轮（2026-11-27）新增的一档，修的是一个**实测存在的 fail-open**：
+ * 旧实现下非规范 risk（`''`/`'unknown'`/`'l2'`）在 `riskAtLeast` 里被算作「低于 L2」，
+ * 直接走到第 7 步放行 —— 「忘了填 risk」反而比「填了 L3」更自由。见 `risk.ts` 文件头。
  *
  * ⚠ 6a 必须在 6b **之前**：`system.power.control` 等能力声明了 `supportsDryRun`
  * 且 description 写着「必须先 dry-run」。dry-run 是**零变更的计划预览**，正是让人
@@ -38,9 +43,13 @@ import {
   POLICY_CAPABILITY_APPROVAL_DENY_MATCHED_RULE,
   POLICY_CAPABILITY_APPROVAL_ALLOW_MATCHED_RULE,
   POLICY_DRY_RUN_BYPASS_MATCHED_RULE,
+  POLICY_UNCLASSIFIED_RISK_MATCHED_RULE,
   makeError,
   matchesCapability,
   riskAtLeast,
+  /** owner 2026-11-27：未分级风险判定（6b-2）。 */
+  isCanonicalRiskLevel,
+  RISK_LEVELS,
 } from '@winvm/contracts';
 
 import { type PolicyConfig, DEFAULT_POLICY, mergePolicy } from './defaults.js';
@@ -950,6 +959,58 @@ export class CorePolicyEngine implements PolicyEngine {
           'APPROVAL_REQUIRED',
           `能力 ${req.capabilityId} 在强制审批名单内，需人工审批后执行`,
           { details: { capabilityId: req.capabilityId, risk: req.risk, list: 'capabilityApprovalDenylist' } },
+        ),
+      };
+    }
+
+    // 6b-2. **未分级风险**（owner 2026-11-27 裁定）：必定审批
+    //
+    // 语义：`risk` 不是规范四档之一（`''` / `'unknown'` / `'l2'` / `'L4'` …）⇒
+    // **既不放行、也不硬拒**，一律进审批通道，与 `L3` 同档且**不可被免审批名单豁免**。
+    //
+    // ## 为什么需要这一档 —— 旧行为是 fail-open（实测，2026-11-27）
+    //
+    // 旧实现只判 `riskAtLeast(req.risk,'L2')`，而 `RISK_ORDER[非规范值]` 是 `undefined`，
+    // 任何 `undefined >= 0` 都是 `false` ⇒ 未分级能力**直接走到第 7 步通过**：
+    // ```
+    // risk=''        allowed=true  rule=allow:policy-passed
+    // risk='unknown' allowed=true  rule=allow:policy-passed
+    // risk='l2'      allowed=true  rule=allow:policy-passed   ← 小写漏写即绕过审批
+    // ```
+    // 即「忘了填 risk」比「填了 L3」更自由 —— 缺陷方向与安全需求完全相反。
+    //
+    // ## 位置为什么必须在 6b 之后、6c 之前
+    //
+    // - 放在 6b（强制审批名单，与 risk 无关）之后：本档不改变名单效力，名单已覆盖的情况
+    //   先按名单归因，审计里能看到更具体的原因。
+    // - 放在 6c（免审批名单）**之前**：未分级**必须**比 `L2` 更严格。若排在 6c 之后，
+    //   一份写宽的免审批名单（如 `browser.*`）就能把未分级能力静默放行 —— 那等于
+    //   用配置把「数据缺陷」变成「长期豁免」，与 6c「仅 L2、L3 不豁免」同理。
+    // - 放在 6a（dry-run）之后：dry-run 语义是「零变更的计划预览」，对未分级能力同样成立
+    //   （看不到计划就只能盲批），故不改变 6a 的既有行为。
+    //
+    // ## 与 6d 的联系
+    //
+    // 契约层 `riskOrder()` 已对非规范值返回 `L3` 的序号 ⇒ 「未分级」在 `riskAtLeast`
+    // 口径下**本就会**落到 6d。本档不是那层的替代，而是为了让审计能**区分**这两种情况：
+    // 「真的标了 L3」与「压根没标对」。二者的处置相同、追责对象不同（前者是设计选择，
+    // 后者是实现缺陷），混在一个 `approval-required` 里就查不出来了。
+    if (!isCanonicalRiskLevel(req.risk) && !req.approved) {
+      return {
+        allowed: false,
+        matchedRule: POLICY_UNCLASSIFIED_RISK_MATCHED_RULE,
+        requiresApproval: true,
+        error: makeError(
+          'APPROVAL_REQUIRED',
+          `能力 ${req.capabilityId} 的风险等级未能识别（收到 ${JSON.stringify(req.risk)}，` +
+            `应为 ${RISK_LEVELS.join('/')} 之一）⇒ 按未分级处理，需人工审批后执行。`,
+          {
+            details: {
+              capabilityId: req.capabilityId,
+              risk: String(req.risk),
+              expected: RISK_LEVELS.join('/'),
+            },
+          },
         ),
       };
     }

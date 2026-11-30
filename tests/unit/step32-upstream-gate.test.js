@@ -138,7 +138,7 @@ describe('Step 3.2 · 判定层：该拒的拒、该放的放、拒绝类型分�
     );
   });
 
-  test('★ 能力级黑名单跨面生效：storage.file.delete 在 browser 面仍被拦', () => {
+  test('★ 不在本面的工具名（名字像 vm 能力）⇒ 未登记，走审批通道而非放行', () => {
     const deps = makeEvalDeps('browser');
     const v = evaluateUpstreamCall(deps, {
       surface: 'browser',
@@ -146,13 +146,15 @@ describe('Step 3.2 · 判定层：该拒的拒、该放的放、拒绝类型分�
       args: { path: 'D:\\Data\\x.txt' },
       ctx: { traceId: 't3' },
     });
-    // 该工具不在 browser 表 ⇒ 应被 fail-closed 拦（UNKNOWN_UPSTREAM_TOOL），
-    // 这条同时证明「跨面的陌生工具名不会因为"名字像 vm 能力"而被放行」。
+    // 该工具不在 browser 表 ⇒ 未登记 ⇒ 按未分级处理（审批通道）。
+    // 这条同时证明「跨面的陌生工具名不会因为"名字像 vm 能力"而被放行」——
+    // 它依然不执行，只是拒绝类型从"永远不行"变成"批准后可走委派"。
     assert.equal(v.kind, 'deny');
-    assert.equal(v.code, 'UNKNOWN_UPSTREAM_TOOL');
+    assert.equal(v.code, 'DELEGATION_REQUIRED');
+    assert.match(v.entry.id, /unregistered/);
   });
 
-  test('★ 不在统一表内的工具 ⇒ fail-closed 拒绝（不是默认放行）', () => {
+  test('★ 不在统一表内的工具 ⇒ 未登记走审批（不是放行，也不是永久不可用）', () => {
     const deps = makeEvalDeps('browser');
     const v = evaluateUpstreamCall(deps, {
       surface: 'browser',
@@ -160,9 +162,22 @@ describe('Step 3.2 · 判定层：该拒的拒、该放的放、拒绝类型分�
       args: {},
       ctx: { traceId: 't4' },
     });
-    assert.equal(v.kind, 'deny', '未知工具必须拒绝 —— 放行就是 fail-open');
-    assert.equal(v.code, 'UNKNOWN_UPSTREAM_TOOL');
+    assert.equal(v.kind, 'deny', '未知工具依然不执行 —— 但拒绝的"可行动性"变了，见下');
+    assert.equal(
+      v.code,
+      'DELEGATION_REQUIRED',
+      'owner 2026-11-27：未知/未分级一律走审批通道。'
+      + '若回到 UNKNOWN_UPSTREAM_TOOL（硬拒），等于把"表里少一行"变成"工具永久不可用"，'
+      + '且宿主拿不到可执行的下一步（与 vm 面 P0-1 死循环同类）。',
+    );
+    assert.equal(v.entry.risk, 'L3', '未登记条目的 risk 必须是 L3：免审批名单不得豁免它');
     assert.match(v.entry.id, /unregistered/, '合成条目的 id 必须含 unregistered 段，便于运维筛出');
+    assert.equal(v.synthetic, true, 'synthetic 标记必须保留：审计据此区分"合成条目"与真实条目');
+    assert.match(
+      v.rule,
+      /not-in-unified-table/,
+      'rule 必须保留"未登记"归因 —— 否则链上分不清"已登记但需审批"与"压根没登记"',
+    );
   });
 
   test('★ shadow 态：本应拦的仍然"判定为拦"，但以 shadow-allow 表达（不吞掉事实）', () => {

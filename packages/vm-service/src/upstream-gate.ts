@@ -129,8 +129,11 @@ export interface UpstreamCall {
  *
  * ⚠ `entry` 在「不在统一表内」的那个分支里是**合成对象**（见 `syntheticEntry`）：
  * 那种情况下表里根本没有这一条，但审计与告警仍需要 id 与 risk 才能定位。
- * 合成是显式的一步（不是"假装查到了"），并且 risk 取 `L2`（保守：宁可多报一次
- * 也不把未知工具当只读记录）。
+ * 合成是显式的一步（不是"假装查到了"），risk 取 `L3`（未知 ⇒ 最高档，见 `syntheticEntry`）。
+ *
+ * ⚠ `code` 里**没有** `UNKNOWN_UPSTREAM_TOOL` 了（owner 2026-11-27）：未知工具不再硬拒，
+ * 改为 `DELEGATION_REQUIRED` 走审批通道。把该值从联合类型里删掉是**刻意的** ——
+ * 留着它，任何试图回到「硬拒未知工具」的新代码都能通过类型检查，语义回退就不会被发现。
  */
 export type UpstreamVerdict =
   | {
@@ -142,7 +145,7 @@ export type UpstreamVerdict =
   | {
       readonly kind: 'deny';
       readonly entry: CapabilityEntry;
-      readonly code: 'UNKNOWN_UPSTREAM_TOOL' | 'POLICY_DENIED' | 'DELEGATION_REQUIRED';
+      readonly code: 'POLICY_DENIED' | 'DELEGATION_REQUIRED';
       readonly rule: string;
       readonly message: string;
       /** true = entry 是合成对象（工具不在表内），审计里据此区分。 */
@@ -167,13 +170,20 @@ export type UpstreamVerdict =
  *
  * 形态 `面.unregistered.工具名`：含 `unregistered` 段，任何按 id 前缀扫描的
  * 运维脚本都能一眼筛出这类异常；不会与真实 id 冲突（真实 id 中段是语义分组名）。
- * risk 取 `L2`：保守方向 —— 未知工具若被记账为 L0，看链的人会以为它无害。
+ *
+ * ## risk 取 `L3`（owner 2026-11-27 裁定；原为 `L2`）
+ *
+ * 方向没变（都是保守侧），变的是**严格程度**：未知工具既要人看过，又**不允许被
+ * `capabilityApprovalAllowlist` 豁免**。取 `L2` 时它落进引擎 6c，一份写宽的免审批
+ * 名单（`browser.*`）就能把「表里根本没有这个工具」这件事静默放行 —— 那等于用配置
+ * 掩盖数据缺陷。取 `L3` 后引擎 6c 明确不豁免（见 `engine.ts` 6c 注释），
+ * 与 `risk.ts` 里「未分级一律按最高风险」的取向也一致。
  */
 function syntheticEntry(surface: Surface, toolName: string): CapabilityEntry {
   return {
     id: `${surface}.unregistered.${toolName}`,
     surface,
-    risk: 'L2',
+    risk: 'L3',
     title: `未登记上游工具 ${toolName}`,
   };
 }
@@ -183,10 +193,13 @@ function syntheticEntry(surface: Surface, toolName: string): CapabilityEntry {
  *
  * 判据顺序（**顺序本身是安全语义，不可重排**）：
  *
- * 1. **工具是否在本面统一表内** —— 不在即拒（fail-closed）。这条同时兜住
- *    「白名单与统一表不一致」的情况：那种不一致会让某工具**无规则可查**，
- *    若默认放行就是 fail-open。
- * 2. **策略引擎裁决**（含能力级黑名单 / risk 审批 / dry-run 双条件）。
+ * 1. **工具是否在本面统一表内** —— 不在则**按未分级处理，送审批通道**（owner 2026-11-27）。
+ *    历史上这里是「不在即硬拒」，现改为 `DELEGATION_REQUIRED`。**仍然不执行**，
+ *    但可行动指引从「永远不行」变成「走委派审批」。详见分支内注释。
+ *    这条同时兜住「白名单与统一表不一致」：那种不一致会让某工具**无规则可查**，
+ *    而「查不到规则」的正确处置是**按最高档审批**，不是默认放行（fail-open）、
+ *    也不是硬拒（把实现缺陷变成功能不可用）。
+ * 2. **策略引擎裁决**（含能力级黑名单 / 未分级 / risk 审批 / dry-run 双条件）。
  * 3. 裁决拒绝时区分**两种拒绝**：
  *    - `requiresApproval` ⇒ `DELEGATION_REQUIRED`（上游不重放，只能走委派）
  *    - 其它 ⇒ `POLICY_DENIED`（硬拒绝：黑名单命中、超出 maxRisk 等）
@@ -194,6 +207,12 @@ function syntheticEntry(surface: Surface, toolName: string): CapabilityEntry {
  * ⚠ 第 3 步的区分**不能合并**：两者对宿主的可行动指引完全不同 ——
  * 把硬拒绝写成「请走委派审批」会诱导宿主反复尝试一条永远不会通的路
  * （这与 vm 面 P0-1「死令牌死循环」是同一类病灶，别再犯一次）。
+ *
+ * ⚠ 推论（owner 2026-11-27 语义变更后）：**未知工具归入第 3 步的第一类**，
+ * 因为它"没有可信的风险标注"的处置是「必定审批」而不是「必定拒绝」。
+ * 若把它归到第二类，就等于用一个更严的处置去覆盖一条本就该走审批的路径 ——
+ * 那不是更安全，是把「可批准的未知」误报成「永久的不可用」，并且让运维
+ * 分不清「表真的坏了」和「表里少一个次要工具」（两者都会变成硬拒）。
  */
 export function evaluateUpstreamCall(
   deps: Pick<UpstreamGateDeps, 'engine' | 'lookupEntry' | 'mode'>,
@@ -204,15 +223,39 @@ export function evaluateUpstreamCall(
 
   const found = lookupEntry(surface, toolName);
   if (!found) {
-    // 不在统一表 ⇒ 无规则可查。**绝不默认放行**（那是 fail-open）。
+    // 不在统一表 ⇒ 无规则可查。
+    //
+    // ⚠ owner 2026-11-27 裁定：这里**不再硬拒**（原 `UNKNOWN_UPSTREAM_TOOL`），改为
+    // 送进**审批通道**。理由是「不拒绝」与「放行」不是同一件事 —— 本分支依然
+    // `kind:'deny'`（不执行），只是把可行动指引从「这条路永远不通」换成
+    // 「请走委派审批，批准后可执行」。
+    //
+    // 三档语义（owner 原话）：L0/L1 通过；L2 审批（或依设置免批）；L3 及**未能分级/未知**
+    // 必定审批。未知工具正是最后一档 —— 它没有可信的风险标注，只能按最高档处理，
+    // 而最高档的处置是「必定审批」，不是「必定拒绝」。
+    //
+    // 为什么不能保留硬拒（两个真实代价，都不是理论问题）：
+    // ① **误杀**：统一表与上游 `upstream-tools.ts` 白名单迟早会不同步（上游加一个工具、
+    //    表里没跟上）。硬拒会让「表里少一行」直接等于「这个工具永久不可用」，
+    //    且宿主拿不到任何可执行的下一条指令。
+    // ② **假指引**：`UNKNOWN_UPSTREAM_TOOL` 的文案是「请检查表是否同步」——
+    //    那是给运维看的运维动作，不是给宿主/用户看的下一步。宿主只会反复重试，
+    //    与 vm 面 P0-1「死令牌死循环」是同一类病灶（文件头 :194 已把这条列为红线）。
+    //
+    // 安全性没有放松，反而更严：
+    // - 判定结果仍是 `deny` ⇒ `gateUpstreamAndExecute` 拒绝分支 ⇒ **绝不执行**；
+    // - 合成条目 risk 取 `L3`（见 `syntheticEntry`）⇒ 免审批名单不豁免；
+    // - 审计仍落 `denied`，`capabilityId` 含 `unregistered` 段 ⇒ 可被运维脚本筛出；
+    // - `rule` 用独立值 ⇒ 链上能区分「已登记但需审批」与「压根没登记」。
     return {
       kind: 'deny',
       entry: syntheticEntry(surface, toolName),
-      code: 'UNKNOWN_UPSTREAM_TOOL',
-      rule: 'upstream:tool-not-in-unified-table',
+      code: 'DELEGATION_REQUIRED',
+      rule: 'approval-required:upstream-tool-not-in-unified-table',
       message:
-        `上游工具 "${toolName}" 不在 ${surface} 面统一能力表内 ⇒ 无策略规则可查，` +
-        `按 fail-closed 拒绝。请检查 upstream-tools.ts 的白名单与统一表是否同步。`,
+        `上游工具 "${toolName}" 不在 ${surface} 面统一能力表内 ⇒ 无法按风险分级，` +
+        `按**未分级**处理：必须经审批通道执行（上游面不重放，请用 a2a.delegate 发起）。` +
+        `同时请运维检查 upstream-tools.ts 的白名单与统一表是否同步（该缺口会让工具长期停在审批态）。`,
       synthetic: true,
     };
   }
@@ -265,6 +308,24 @@ function denyEnvelope(
   message: string,
 ): McpToolResult {
   const isDelegation = code === 'DELEGATION_REQUIRED';
+  // 合成条目（工具不在统一表内）走**独立文案**。
+  //
+  // 为什么不能复用通用委派文案：那段话说的是「能力 `X`（风险 `Y`）须经委派审批」，
+  // 挂在合成条目上会读成「`browser.unregistered.agent_browser_xxx`（风险 L3）须经审批」——
+  // 读者会以为这是个**已登记的真实能力**，于是去表里找它、找不到，再怀疑表坏了。
+  // 真正的事实是「表里没有这个工具，所以它没有分级」，必须说清楚，否则这次拦截
+  // 的事后排查价值接近于零（本模块存在的全部意义就是让未知调用**显形**）。
+  const delegMsg = entry.id.includes('.unregistered.')
+    ? `上游工具 "${call.toolName}" 未在 ${call.surface} 面统一能力表内登记 ⇒ 无法按风险分级，` +
+      `按**未分级**处理（视同最高档 L3）：不直接拒绝，但必须经**委派审批通道**执行。` +
+      '上游工具面**不提供服务端重放**（浏览器/桌面是有状态会话，重放时的页面与控件' +
+      '早已不是批准时那一个），因此不发续跑令牌。请改用 a2a.delegate 发起' +
+      '（宿主批准 → 委派回合内重新决定动作）。另请运维补登记该工具，' +
+      '否则它会长期停在审批态。'
+    : `能力 ${entry.id}（风险 ${entry.risk}）须经**委派审批通道**执行：` +
+      '上游工具面**不提供服务端重放**（浏览器/桌面都是有状态会话，' +
+      '重放时的页面与控件早已不是批准时那一个），因此不发续跑令牌。' +
+      '请改用 a2a.delegate 发起（宿主批准 → 委派回合内重新决定动作）。';
   return {
     isError: true,
     structuredContent: {
@@ -272,18 +333,17 @@ function denyEnvelope(
       ok: false,
       error: {
         code,
-        message: isDelegation
-          ? `能力 ${entry.id}（风险 ${entry.risk}）须经**委派审批通道**执行：` +
-            '上游工具面**不提供服务端重放**（浏览器/桌面都是有状态会话，' +
-            '重放时的页面与控件早已不是批准时那一个），因此不发续跑令牌。' +
-            '请改用 a2a.delegate 发起（宿主批准 → 委派回合内重新决定动作）。'
-          : message,
+        message: isDelegation ? delegMsg : message,
         retryable: false,
       },
       risk: entry.risk,
       surface: call.surface,
       tool: call.toolName,
       matchedRule: rule,
+      // `unregistered: true`：宿主与运维脚本可**按字段**判断「这是表里根本没有的工具」，
+      // 不必去解析 id 字符串里的 `.unregistered.` 段（字符串约定容易被改名破坏，
+      // 而这类显形位一旦静默失效，未知工具就又变回"看不见"了）。
+      ...(entry.id.includes('.unregistered.') ? { unregistered: true } : {}),
       ...(isDelegation ? { guidance: { via: 'a2a.delegate', reason: 'upstream-no-replay' } } : {}),
     },
   };

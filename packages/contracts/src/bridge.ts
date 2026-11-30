@@ -732,6 +732,21 @@ export const POLICY_CAPABILITY_APPROVAL_DENY_MATCHED_RULE = 'approval-required:c
 /** V-NEXT 3.3：命中「能力级**免审批**名单」时的哨兵值（同样要与默认审批区分开）。 */
 export const POLICY_CAPABILITY_APPROVAL_ALLOW_MATCHED_RULE = 'allow:capability-allowlist';
 
+/**
+ * owner 2026-11-27：风险等级**未能识别**（未分级/未知/非法值）时的哨兵值。
+ *
+ * 与 `POLICY_APPROVAL_REQUIRED_MATCHED_RULE`（真的标了 L2/L3）分开的理由，与上面
+ * 能力级黑名单那条同理，但追责对象不同：
+ * - `approval-required` = 能力**如实**声明了 L2/L3 ⇒ 这是**设计选择**，审批是预期行为；
+ * - `approval-required:unclassified-risk` = 能力**没给出可识别的风险档** ⇒ 这是**实现缺陷**
+ *   （漏填字段、外部 JSON 未校验、大小写漂移）。
+ *
+ * 混成一个值时，运维看到的是一堆正常审批，无法发现「某个能力的 risk 根本没填对」；
+ * 而那个能力真正的风险可能远高于 L3 的处置假设。单列成值，这个缺陷就会在链上自己显形，
+ * 无需额外的静态扫描。
+ */
+export const POLICY_UNCLASSIFIED_RISK_MATCHED_RULE = 'approval-required:unclassified-risk';
+
 export interface PolicyEvaluateInput {
   readonly capabilityId: CapabilityId;
   readonly params: Record<string, unknown>;
