@@ -22,7 +22,9 @@ VM 真实落点=`C:\WinVMBridge\packages\<pkg>\dist\`（**不是** `repo`/`deliv
 - `ps-run.sh` 正确形态 `VM_HOST=.. VM_USER=.. bash scripts/ps-run.sh <f.ps1>`，载荷**纯 ASCII**；`vm-conn.sh` 必须 `bash`。
 - 门禁假绿四类：查子串/查次数/查注释/**同一行多分支复用** → 断言收进目标函数体按相对偏移比。**反向假红**：grep 常量值别查错文件（engine 只引用常量名）。
 - **symlink 陷阱**：`~/.workbuddy/skills/<name>` 软链时 `cp -r` 只备份链接 → 先 `readlink` 再删链重建。
-- **凭据**：`~/.workbuddy/credentials.env` 权限 `660` **绝不 chmod 600**；键名不带连字符、**不加 `export`**（`gitee_publish.py:37` 断链）。**★ git 2.55 `credential-store` 只认 URL 格式**（手写 key=value 会 `get` 返回空 → push 报 `could not read Username`）⇒ 必须 `printf … | git -c credential.helper="store --file=$D" credential approve`；**★ 推 sanway 见 `denied to athronix` 不是权限问题**，是 `insteadOf` 把 HTTPS 改写成 SSH ⇒ 必须 `GIT_CONFIG_GLOBAL=<干净配置>`（只放 helper + `taskPass =`），光加 `-c credential.helper` 不够。
+- **凭据**：`~/.workbuddy/credentials.env` 权限 `660` **绝不 chmod 600**；键名不带连字符、**不加 `export`**（`gitee_publish.py:37` 断链）。
+- **★ 4 端点推送通道（2026-11-30 起）**：GitHub sanway 已配专用 SSH 钥 `id_ed25519_github_sanway`（`Hi sanway-tech!` 实测通过）⇒ **`git push gh-sanway main` 即可，不再需要 token 绕法**。分流在 `~/.workbuddy/git-ssh.sh`：`*github.com*sanway-tech*`→该钥（**须排在 `*github.com*` 前**）／`*github.com*`→`id_ed25519_github`(athronix)／`*gitee.com*`→`id_ed25519_gitee`(Gitee sanway)／其余→`id_ed25519`。remote：`origin`(GH athronix)、`gh-sanway`(GH sanway)、`gitee`(Gitee athronix)、Gitee sanway 走 HTTPS。
+- **凭据兜底路径的坑**（仅在 SSH 不可用时才会遇到）：git 2.55 `credential-store` 只认 **URL 格式**（手写 key=value 会 `get` 返回空 → push 报 `could not read Username`）⇒ 必须 `printf … | git credential approve`；推 sanway 见 `denied to athronix` **不是权限问题**，是 `insteadOf` 把 HTTPS 改写成 SSH ⇒ 必须 `GIT_CONFIG_GLOBAL=<干净配置>`。
 
 ## 门禁基线
 `--quick` 322/322；全量 145 文件 `FAILED_FILES=0`/`TOTAL_FAIL=0`；`verify-claims` 17/17；`selfcheck` ALL_GREEN 37；`dep-lint` GREEN。原 5 红已按真因修掉，**再红=新回归**。
