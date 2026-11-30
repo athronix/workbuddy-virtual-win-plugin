@@ -97,7 +97,9 @@
 
 > **演进轨迹**：V1.4.38 `{"result":2,"success":true}`（**裸奔**）→ V1.4.39 `POLICY_DENIED / registry:unknown-capability`（**100% 硬拒**）→ V1.4.40 **按风险分级**（L2 审批 / 低风险放行 / 未知拒绝）。中间态「有闸门符号、有审计、看着像生效」，比裸奔更难察觉。
 
-### ⚠ V1.4.40 之后的分级语义变更（owner 2026-11-27 裁定，**尚未发版**）
+### V1.4.41 · 未分级/未知风险改走审批通道（owner 2026-11-27 裁定）
+
+> **状态：打包 ✅ / 上架 ✅（8 端点）/ 部署 ✅ `DEPLOY=PASS` 123s 探针 34/34 / 三向判别 ✅ / 真机引擎逐档 ✅**（2026-11-30 10:01）。
 
 上表第三行「不存在的工具 → `UNKNOWN_UPSTREAM_TOOL` 硬拒」**已被推翻**，改为走审批通道。新语义：
 
@@ -124,6 +126,39 @@
 回归锚点：`tests/unit/step36-risk-grading.test.js`（19 条）。五组突变全部被抓：
 M1 契约层回退(FAIL=2) / M2 删 6b-2(FAIL=2) / M3 未登记改回硬拒(FAIL=6) /
 M4 合成 risk 回 L2(FAIL=3) / M5 去掉 synthetic(FAIL=1)，恢复后复测 FAIL=0。
+
+#### V1.4.41 真机验收（2026-11-30 09:59–10:06）
+
+| 判据 | 期望 | 实测 | 结论 |
+|---|---|---|---|
+| ① `agent_browser_eval`（L2） | `DELEGATION_REQUIRED` | `risk:"L2"` / `matchedRule:"approval-required"` / `isError:true` | ✅ |
+| ② `agent_browser_get_title`（低风险） | 原始上游结构、**无** `code/matchedRule` | `{exitCode:0,response:{...},success:true}`，`isError:false`，`browserLaunched:true` | ✅ 真执行未误伤 |
+| ③ **未知工具** | `DELEGATION_REQUIRED` + `risk:"L3"` + `unregistered:true` | `code:"DELEGATION_REQUIRED"` / `risk:"L3"` / `unregistered:true` / `matchedRule:"approval-required:upstream-tool-not-in-unified-table"`，message 含「不直接拒绝，但必须经委派审批通道」 | ✅ **不再是 `UNKNOWN_UPSTREAM_TOOL`** |
+
+三条 `matchedRule` **互不相同** ⇒ 是「按风险分级」而非「另一种全拒」。
+
+**真机引擎逐档实证**（VM 侧直接 `import CorePolicyEngine` 跑，非本机模拟；2026-11-30 10:05）：
+
+| risk 输入 | 实测 `allowed` / `matchedRule` |
+|---|---|
+| `L0` / `L1` | `true` / `allow:policy-passed` |
+| `L2` / `L3` | `false` / `approval-required` |
+| `''` `'unknown'` `'l2'` `'L4'` `'UNCLASSIFIED'` `null` `undefined` `42` | `false` / **`approval-required:unclassified-risk`** |
+| `''` / `'unknown'` **且 `approved=true`** | `true` / `allow:policy-passed` ⇒ 审批后能通过，**非死循环** |
+
+契约层收敛点同批实测：8 个非规范值全部 `canonical=false` / `order=3` / `riskAtLeast(x,'L2')=true`。
+
+**部署真伪核验**（红线 7 推论：探针全通 ≠ 改动已生效）：VM 侧
+`C:\WinVMBridge\packages\{vm-service,core,contracts}\dist\` 三个产物的 sha256
+（`ccf742ec` / `62f57cf8` / `2fa194cb`）与本地 **逐字节一致**，MTIME `11-30 09:47:45` 晚于源码改动 `11-27 18:27`。
+
+> **发布面补记（I-38.11 的延续）**：本次首次推送时**只推了 `athronix` 双端**，部署时
+> `deploy.sh` 取包 404 —— 脚本的分发权威仓是 **`sanway-tech/workbuddy-virtual-win-plugin`**
+> （`download-verify.sh:13` 注释即写明）。补推 tag/release 到 sanway-tech 双端后才通。
+> ⇒ **发版必须推满 4 个端点（2 个 owner × 2 个托管）**，只推开发源仓 `athronix` 会导致
+> 「发版成功但部署取不到包」。`publish-release.mjs --repo <owner/repo>` 是补齐手段。
+> 另：Gitee 的 `/repos/{o}/{r}/tags/{tag}` 单条 API 对含大写的 tag 返回 HTML 404，
+> **核验 tag 必须用 `ls-remote`**，不能用该 API 判缺席。
 
 ## V1.4.0
 

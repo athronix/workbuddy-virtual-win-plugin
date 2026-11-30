@@ -5,13 +5,19 @@
 ## 一句话架构
 宿主 WB 插件（鸿蒙）→ Win11 VM `172.16.100.2`（用户 `User`，密码不落库）= 54 能力 / `/mcp` 直调 + `/a2a` 委派；VM 服务只听 `127.0.0.1:18443`（计划任务 `WinVMBridge.Service` 托管 `ps-bridge.ps1`，改 `psmod/*.ps1` 必重启）；另挂 `/mcp/browser`(33，**无白名单=全量**) 与 `/mcp/desktop`(25，VM 侧白名单；上游共 75) 两 stdio 上游，**共用同一条隧道只差 path**。⇒ 三面合计 **112**。部署权威 = `winvm-plugin-deploy` skill。
 
-## 当前态（2026-11-27）
-- **V1.4.40 已真机闭环**（`DEPLOY=PASS` 232s / 探针 34/34 / `health=200` / `browser=33 desktop=25`），I-38.1/38.3/38.7/38.10 全关闭。技能仓 v2.6.4+。
-- **★★ 分级语义（owner 裁定，V1.4.41 起）**：`L0/L1` 通过；`L2` 审批（可依配置免批）；`L3` **及未分级/未知/非法值** 必审批。
+## 当前态（2026-11-30）
+- **V1.4.41 已全链闭环**（commit `13d95c9` / tag `V1.4.41` / 8 端点 / `DEPLOY=PASS` 123s / 探针 34/34 / 三向判别 ✅ / VM 引擎逐档实证 ✅）。上一版 V1.4.40 亦闭环。
+- **★★ 分级语义（owner 裁定，V1.4.41 起生效）**：`L0/L1` 通过；`L2` 审批（可依配置免批）；`L3` **及未分级/未知/非法值** 必审批。
   三处落点：`contracts/src/risk.ts`（`riskOrder()` 非规范值→L3 序号，**真病根**）/ `core/src/policy/engine.ts` 新增 **6b-2 档**（6b 后、6c 前）/ `vm-service/src/upstream-gate.ts`（未登记→`DELEGATION_REQUIRED`+合成 risk L3+信封 `unregistered:true`）。
   **坑**：改前以为「L3 已被 6d 覆盖，只需改闸门前置短路」，实测 `RISK_ORDER[未知值]=undefined`、`undefined>=0` 为 false ⇒ `''`/`'unknown'`/`'l2'` **全部直接放行**（真 fail-open）。⇒ **别因「逻辑上已覆盖」跳过实测非规范输入**。
   锚点 `tests/unit/step36-risk-grading.test.js`（19 条），五组突变全被抓。
-- **★ 上游闸门三向判别（判「闸门真生效」的唯一充分形态）**：① L2 `agent_browser_eval`→`DELEGATION_REQUIRED`；② 低风险 `agent_browser_get_title`→**原始上游结构** `{exitCode,response,success}` 且**无** `code/matchedRule`（真执行未误伤）；③ 未知工具→`DELEGATION_REQUIRED`+`unregistered:true`。**只验 ① 无法区分「按风险分级」与「另一种全拒」**。
+- **★★ 发版必须推满 4 个端点（2 owner × 2 托管）**（2026-11-30 实证）：`deploy.sh` 的**分发权威仓是 `sanway-tech/...`，不是 `athronix/...`**（`download-verify.sh:13`）。只推 `athronix` ⇒ 发版「成功」但部署取包 404。补齐：`publish-release.mjs --repo sanway-tech/... --apply --mirror-gitee`。
+  - **本仓 `gitee` remote 指向 `athronix/...`**，而 `git-ssh.sh` 的 gitee 分支固定用 `id_ed25519_gitee`（= sanway-tech 身份）⇒ 推 athronix 仓必 `Auth error: Access denied`。**本仓 gitee 推送须显式 `-c core.sshCommand="ssh -i ~/.ssh/id_ed25519 ..."`**（`id_ed25519` = athronix）。不要改全局脚本（sanway-tech 仓还需要它）。
+  - sanway-tech 用 HTTPS + `credentials.env` 的 `GITHUB_PAT_SANWAY_TECH`/`GITEE_PAT_SANWAY_TECH` + 临时 store 文件 + `GIT_CONFIG_GLOBAL=<干净配置>`。用完删凭据文件。
+  - **Gitee `/repos/{o}/{r}/tags/{tag}` 单条 API 对含大写 tag 返回 HTML 404** ⇒ 核验 tag 必须用 `ls-remote`，别用该 API 判缺席。
+- **★ 上游闸门三向判别（判「闸门真生效」的唯一充分形态）**：① L2 `agent_browser_eval`→`DELEGATION_REQUIRED`；② 低风险 `agent_browser_get_title`→**原始上游结构** `{exitCode,response,success}` 且**无** `code/matchedRule`（真执行未误伤）；③ 未知工具→`DELEGATION_REQUIRED`+`risk:L3`+`unregistered:true`。三条 `matchedRule` 必须互不相同。**只验 ① 无法区分「按风险分级」与「另一种全拒」**。
+  - VM 上直连：`curl -X POST http://127.0.0.1:18443/mcp/browser -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"...","arguments":{}}}'`（`/health`=200，隧道在）。
+  - **VM 侧真实落点 = `C:\WinVMBridge\packages\<pkg>\dist\`**（不是 `C:\WinVMBridge\repo`，也不在 `delivery`）。计划任务 `WinVMBridge.Service` 的 WD = `C:\WinVMBridge\packages\vm-service\dist`。**核验落点先 `Get-ChildItem -Recurse`，别猜路径**（本轮猜错两次白跑两轮）。
 - **★ 发布面铁律（I-38.11）**：`tag ≠ release ≠ 资产` 是三个独立对象；`ls-remote` 看到 tag **不能证明** release 存在。必须 `curl -r 0-0` 逐端点取 http_code（200/206/404）+ 远端 `.sha256` 逐字节比对。补齐：`publish-release.mjs --repo <owner/repo> --apply --mirror-gitee`（走 HTTPS API，不吃 SSH 权限）。
 - **✅ `credentials.env` 键名已修**：`GITHUB_PAT_SANWAY_TECH` / `GITEE_PAT_SANWAY_TECH` / `GITHUB_GRAINED_PAT_SANWAY_TECH`（原带连字符，shell 无法 source ⇒ 三个 token 从未加载）。
   ⚠ **不加 `export` 前缀**：`publish-release.mjs:77` 兼容 `(?:export\s+)?`，但 `gitee_publish.py:37` 是 `^\s*KEY\s*=`，加了静默断链。
